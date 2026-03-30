@@ -1,4 +1,4 @@
-from django.db.models import Sum, F, Q
+from django.db.models import Sum, F, Q, Count
 from django.utils import timezone
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
@@ -30,17 +30,143 @@ class WarehouseViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def kpis(self, request, pk=None):
-        """KPIs d'un entrepôt spécifique"""
+        """KPIs détaillés d'un entrepôt avec top produits critiques"""
         warehouse = self.get_object()
-        stocks = StockItem.objects.filter(warehouse=warehouse)
+        stocks = StockItem.objects.filter(warehouse=warehouse).select_related('product')
+
+        total_value = stocks.aggregate(
+            v=Sum(F('quantity') * F('product__unit_price'))
+        )['v'] or 0
+
+        critical_items = stocks.filter(
+            quantity__lte=F('product__reorder_point'), quantity__gt=0
+        )
+        out_items = stocks.filter(quantity=0)
+
+        # Top 5 produits les plus critiques (ratio qty/seuil le plus bas)
+        top_critical = []
+        for s in critical_items.order_by('quantity')[:5]:
+            top_critical.append({
+                'sku': s.product.sku,
+                'name': s.product.name,
+                'quantity': s.quantity,
+                'reorder_point': s.product.reorder_point,
+                'status': s.status,
+            })
+
+        # Mouvements des 7 derniers jours
+        from datetime import timedelta
+        since = timezone.now() - timedelta(days=7)
+        movements_7d = StockMovement.objects.filter(
+            stock_item__warehouse=warehouse,
+            created_at__gte=since
+        ).count()
+
         return Response({
             'warehouse_id': warehouse.id,
             'warehouse_name': warehouse.name,
+            'location': warehouse.location,
+            'latitude': float(warehouse.latitude) if warehouse.latitude else None,
+            'longitude': float(warehouse.longitude) if warehouse.longitude else None,
+            'capacity': warehouse.capacity,
             'occupancy_rate': warehouse.occupancy_rate,
-            'total_items': stocks.count(),
-            'critical_items': stocks.filter(quantity__lte=F('product__reorder_point')).count(),
-            'out_of_stock': stocks.filter(quantity=0).count(),
+            'current_stock_count': warehouse.current_stock_count,
+            'total_stock_value': float(total_value),
+            'total_skus': stocks.count(),
+            'critical_items': critical_items.count(),
+            'out_of_stock': out_items.count(),
+            'ok_items': stocks.filter(quantity__gt=F('product__reorder_point')).count(),
+            'movements_7d': movements_7d,
+            'top_critical': top_critical,
         })
+
+    @action(detail=False, methods=['get'])
+    def geojson(self, request):
+        """
+        Retourne tous les entrepôts au format GeoJSON pour Leaflet.
+        GET /api/stocks/warehouses/geojson/
+        """
+        warehouses = Warehouse.objects.filter(
+            is_active=True,
+            latitude__isnull=False,
+            longitude__isnull=False,
+        )
+
+        features = []
+        for w in warehouses:
+            stocks = StockItem.objects.filter(warehouse=w)
+            critical = stocks.filter(
+                quantity__lte=F('product__reorder_point'), quantity__gt=0
+            ).count()
+            out_of_stock = stocks.filter(quantity=0).count()
+
+            # Couleur du marqueur selon l'état dominant
+            if out_of_stock > 0:
+                marker_color = 'red'
+            elif critical > 0:
+                marker_color = 'orange'
+            else:
+                marker_color = 'green'
+
+            features.append({
+                'type': 'Feature',
+                'geometry': {
+                    'type': 'Point',
+                    'coordinates': [float(w.longitude), float(w.latitude)],
+                },
+                'properties': {
+                    'id': w.id,
+                    'name': w.name,
+                    'location': w.location,
+                    'capacity': w.capacity,
+                    'current_stock_count': w.current_stock_count,
+                    'occupancy_rate': w.occupancy_rate,
+                    'total_skus': stocks.count(),
+                    'critical_items': critical,
+                    'out_of_stock': out_of_stock,
+                    'marker_color': marker_color,
+                }
+            })
+
+        return Response({
+            'type': 'FeatureCollection',
+            'features': features,
+            'meta': {
+                'total_warehouses': len(features),
+                'warehouses_with_alerts': sum(
+                    1 for f in features
+                    if f['properties']['critical_items'] > 0
+                    or f['properties']['out_of_stock'] > 0
+                ),
+            }
+        })
+
+    @action(detail=False, methods=['get'])
+    def map_overview(self, request):
+        """
+        Vue synthétique de tous les entrepôts pour le panneau latéral de la carte.
+        GET /api/stocks/warehouses/map_overview/
+        """
+        warehouses = Warehouse.objects.filter(is_active=True)
+        result = []
+        for w in warehouses:
+            stocks = StockItem.objects.filter(warehouse=w)
+            critical = stocks.filter(
+                quantity__lte=F('product__reorder_point'), quantity__gt=0
+            ).count()
+            result.append({
+                'id': w.id,
+                'name': w.name,
+                'location': w.location,
+                'occupancy_rate': w.occupancy_rate,
+                'current_stock_count': w.current_stock_count,
+                'capacity': w.capacity,
+                'critical_items': critical,
+                'out_of_stock': stocks.filter(quantity=0).count(),
+                'latitude': float(w.latitude) if w.latitude else None,
+                'longitude': float(w.longitude) if w.longitude else None,
+            })
+        return Response(result)
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
