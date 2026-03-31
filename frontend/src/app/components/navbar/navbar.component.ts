@@ -184,8 +184,8 @@ export class NavbarComponent implements OnInit {
   navItems: NavItem[] = [
     { label: 'Dashboard',  icon: '▦', route: '/dashboard' },
     { label: 'Stocks',     icon: '▤', route: '/stocks' },
-    { label: 'Commandes',  icon: '◫', route: '/orders', badge: 3 },
-    { label: 'Entrepôts',  icon: '⊟', route: '/warehouses' },
+      { label: 'Commandes',  icon: '◫', route: '/orders' },
+      { label: 'Entrepôts',  icon: '⊟', route: '/warehouses' },
     { label: 'Fournisseurs', icon: '◈', route: '/suppliers' },
     { label: 'Analytique', icon: '▨', route: '/analytics' },
   ];

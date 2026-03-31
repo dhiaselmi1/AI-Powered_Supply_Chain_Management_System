@@ -31,5 +31,10 @@ export const routes: Routes = [
         canActivate: [authGuard],
         loadComponent: () => import('./pages/warehouses/warehouses.component').then(m => m.WarehousesComponent)
     },
+    {
+        path: 'orders',
+        canActivate: [authGuard],
+        loadComponent: () => import('./pages/orders/orders.component').then(m => m.OrdersComponent)
+    },
   { path: '**', redirectTo: 'dashboard' }
 ];
